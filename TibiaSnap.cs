@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.7.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.8.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.8",
+                "Smoother." },
             new string[] { "1.5.7",
                 "Smoother." },
             new string[] { "1.5.6",
@@ -631,6 +633,30 @@ namespace TibiaSnap
             g.DrawString(text, font, Brushes.White, r.X + 10, r.Y + 4);
         }
 
+        // ---- for OBS: a copy of what matters, written on every mouse move, read by OBS without waiting for this window ----
+        public class ObsSnap { public bool Open, Marking, Hint, SeeThrough; public Rectangle Sel; public string Size = ""; public int W, H; public float Opacity = 1f; }
+        readonly object obsLock = new object();
+        ObsSnap obsSnap = new ObsSnap();
+
+        void Snap()
+        {
+            ObsSnap n = new ObsSnap();
+            n.Open = Visible && !IsDisposed;
+            n.Marking = Marking;
+            n.Hint = HintShown;
+            n.SeeThrough = seeThrough;
+            n.Sel = sel;
+            n.Size = Marking ? SizeText : "";
+            n.W = Width; n.H = Height;
+            n.Opacity = (float)Opacity;
+            lock (obsLock) obsSnap = n;
+        }
+
+        public ObsSnap GetSnap() { lock (obsLock) return obsSnap; }
+
+        protected override void OnShown(EventArgs e) { base.OnShown(e); Snap(); }
+        protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); Snap(); }
+
         // ---- for OBS: the parts that change while you mark an area are sent separately (small), the screenshot itself stays ----
         public bool Marking { get { return dragging && sel.Width > 0 && sel.Height > 0; } }
         public Rectangle Selection { get { return sel; } }
@@ -741,6 +767,7 @@ namespace TibiaSnap
                     selWin.Owner = this; // always stays above the viewer
                 }
                 Invalidate(); // whole screen changes once (shade / hint gone)
+                Snap();
             }
         }
 
@@ -751,6 +778,7 @@ namespace TibiaSnap
             if (selWin != null) selWin.Hide();
             hintVisible = true;
             Invalidate();
+            Snap();
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -764,6 +792,7 @@ namespace TibiaSnap
             // only repaint the area that changed (+ room for the size label)
             Rectangle u = old.IsEmpty ? sel : sel.IsEmpty ? old : Rectangle.Union(old, sel);
             Invalidate(new Rectangle(u.X - 4, u.Y - 4, u.Width + 160, u.Height + 50));
+            Snap();
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -772,6 +801,7 @@ namespace TibiaSnap
             if (e.Button != MouseButtons.Left || !dragging) return;
             dragging = false;
             if (selWin != null) selWin.Hide();
+            Snap();
             if (sel.Width >= 4 && sel.Height >= 4)
             {
                 Rectangle src = ToSource(sel);
@@ -783,6 +813,7 @@ namespace TibiaSnap
             }
             sel = Rectangle.Empty;
             Invalidate();
+            Snap();
         }
 
         protected override void OnMouseDoubleClick(MouseEventArgs e)
@@ -2024,14 +2055,7 @@ namespace TibiaSnap
                     EncodeFresh(fresh);
                     return js;
                 };
-                obsServer.State2 = () =>
-                {
-                    string js = null;
-                    System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>> fresh = null;
-                    try { invoker.Invoke((Action)(() => js = ViewerState2(out fresh))); } catch { }
-                    EncodeFresh(fresh);
-                    return js;
-                };
+                obsServer.State2 = () => { try { return ViewerState2(); } catch { return null; } };
                 obsServer.Box = k => { byte[] b; lock (obsPng) return obsPng.TryGetValue(k, out b) ? b : null; };
                 obsServer.Start();
                 if (!obsServer.Running) ShowTip(obsServer.Status, ToolTipIcon.Warning);
@@ -2090,87 +2114,88 @@ namespace TibiaSnap
               .Append(",\"w\":").Append(w).Append(",\"h\":").Append(h).Append('}');
         }
 
-        // newer OBS page: the marked area is cut out of a clean copy of the screenshot (no pictures while you drag)
-        string ViewerState2(out System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>> fresh)
+        // newer OBS page: the marked area is cut out of a clean copy of the screenshot (no pictures while you drag).
+        // Runs on the web server's thread and only reads the viewer's notes - it only asks the viewer to draw when a picture is missing.
+        string ViewerState2()
         {
-            fresh = null;
             ViewerForm v = currentViewer;
-            if (v == null || v.IsDisposed || !v.Visible || v.Width < 10 || v.Height < 10)
+            ViewerForm.ObsSnap sn = v != null ? v.GetSnap() : null;
+            if (v == null || sn == null || !sn.Open || sn.W < 10 || sn.H < 10)
             {
                 lock (obsPng) { obsPng.Clear(); obsVer.Clear(); }
                 return "{\"w\":0,\"h\":0,\"boxes\":[]}";
             }
-            fresh = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>>();
-            float scale = Math.Min(1f, 1920f / v.Width);
-            {
-                // forget pictures of viewers that are closed
-                string me = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v).ToString();
-                lock (obsPng)
-                    foreach (string k in new System.Collections.Generic.List<string>(obsPng.Keys))
-                        if ((k.StartsWith("view") || k.StartsWith("plain")) && !k.EndsWith(me)) { obsPng.Remove(k); obsVer.Remove(k); }
-            }
-            int bw = Math.Max(1, (int)(v.Width * scale)), bh = Math.Max(1, (int)(v.Height * scale));
-            StringBuilder sb = new StringBuilder();
-            sb.Append("{\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append(",\"boxes\":[");
-
             string id = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v).ToString();
             string vk = "view" + id, pk = "plain" + id;
-            string want = v.HintShown ? "h" : "n", have;
-            bool need;
-            lock (obsPng) need = !obsVer.TryGetValue(vk, out have) || have != want;
-            if (need)
+            string want = sn.Hint ? "h" : "n", have;
+            bool needView, needPlain;
+            lock (obsPng)
             {
-                Bitmap vb = new Bitmap(bw, bh, PixelFormat.Format24bppRgb);
-                using (Graphics vg = Graphics.FromImage(vb)) { vg.ScaleTransform(scale, scale); v.RenderBase(vg); }
-                fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>(vk, vb));
-                lock (obsPng) obsVer[vk] = want;
-                have = want;
-            }
-            freshOpacity = (float)v.Opacity;
-            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"").Append(have).Append("\",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
-
-            Rectangle sel = Rectangle.Empty;
-            SelWindow sw = v.MarkedWindow;
-            if (v.SeeThrough && sw != null && !sw.IsDisposed && sw.Visible && sw.Width > 0 && sw.Height > 0)
-                sel = new Rectangle(sw.Left - v.Left, sw.Top - v.Top, sw.Width, sw.Height);
-            else if (v.Marking) sel = v.Selection;
-
-            if (!sel.IsEmpty)
-            {
-                if (v.SeeThrough)
+                foreach (string k in new System.Collections.Generic.List<string>(obsPng.Keys))
+                    if ((k.StartsWith("view") || k.StartsWith("plain")) && !k.EndsWith(id)) { obsPng.Remove(k); obsVer.Remove(k); }
+                needView = !obsVer.TryGetValue(vk, out have) || have != want;
+                needPlain = sn.SeeThrough && !obsVer.ContainsKey(pk);
+                for (int i = 1; i <= 4; i++)
                 {
-                    // the clean screenshot, made once; the page only shows the marked part of it
-                    lock (obsPng) need = !obsPng.ContainsKey(pk) && !obsVer.ContainsKey(pk);
-                    if (need)
-                    {
-                        Bitmap pb = new Bitmap(bw, bh, PixelFormat.Format24bppRgb);
-                        using (Graphics pg = Graphics.FromImage(pb)) { pg.ScaleTransform(scale, scale); v.RenderPlain(pg); }
-                        fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>(pk, pb));
-                        lock (obsPng) obsVer[pk] = "1";
-                    }
-                    sb.Append(",{\"k\":\"").Append(pk).Append("\",\"v\":\"1\",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height)
-                      .Append(",\"c\":[").Append(sel.X).Append(',').Append(sel.Y).Append(',').Append(sel.Width).Append(',').Append(sel.Height).Append("]}");
+                    if (!obsPng.ContainsKey("shade" + i)) obsPng["shade" + i] = solidPng(Color.FromArgb(140, 0, 0, 0));
+                    if (!obsPng.ContainsKey("gold" + i)) obsPng["gold" + i] = solidPng(Color.FromArgb(255, 232, 178, 54));
                 }
+            }
+            if (needView || needPlain)
+            {
+                float scale = Math.Min(1f, 1920f / sn.W);
+                int bw = Math.Max(1, (int)(sn.W * scale)), bh = Math.Max(1, (int)(sn.H * scale));
+                System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>> fresh = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>>();
+                try
+                {
+                    invoker.Invoke((Action)(() =>
+                    {
+                        if (v.IsDisposed) return;
+                        if (needView)
+                        {
+                            Bitmap vb = new Bitmap(bw, bh, PixelFormat.Format24bppRgb);
+                            using (Graphics vg = Graphics.FromImage(vb)) { vg.ScaleTransform(scale, scale); v.RenderBase(vg); }
+                            fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>(vk, vb));
+                        }
+                        if (needPlain)
+                        {
+                            Bitmap pb = new Bitmap(bw, bh, PixelFormat.Format24bppRgb);
+                            using (Graphics pg = Graphics.FromImage(pb)) { pg.ScaleTransform(scale, scale); v.RenderPlain(pg); }
+                            fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>(pk, pb));
+                        }
+                    }));
+                }
+                catch { }
+                freshOpacity = sn.Opacity;
+                EncodeFresh(fresh);
+                lock (obsPng)
+                {
+                    if (needView) obsVer[vk] = want;
+                    if (needPlain) obsVer[pk] = "1";
+                }
+            }
+
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\"w\":").Append(sn.W).Append(",\"h\":").Append(sn.H).Append(",\"boxes\":[");
+            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"").Append(want).Append("\",\"x\":0,\"y\":0,\"w\":").Append(sn.W).Append(",\"h\":").Append(sn.H).Append('}');
+            Rectangle sel = sn.Sel;
+            if (sn.Marking && sel.Width > 0 && sel.Height > 0)
+            {
+                if (sn.SeeThrough)
+                    sb.Append(",{\"k\":\"").Append(pk).Append("\",\"v\":\"1\",\"x\":0,\"y\":0,\"w\":").Append(sn.W).Append(",\"h\":").Append(sn.H)
+                      .Append(",\"c\":[").Append(sel.X).Append(',').Append(sel.Y).Append(',').Append(sel.Width).Append(',').Append(sel.Height).Append("]}");
                 else
                 {
-                    int W = v.Width, H = v.Height;
-                    AddPiece(sb, "shade1", "1", 0, 0, W, sel.Top);
-                    AddPiece(sb, "shade2", "1", 0, sel.Bottom, W, H - sel.Bottom);
+                    AddPiece(sb, "shade1", "1", 0, 0, sn.W, sel.Top);
+                    AddPiece(sb, "shade2", "1", 0, sel.Bottom, sn.W, sn.H - sel.Bottom);
                     AddPiece(sb, "shade3", "1", 0, sel.Top, sel.Left, sel.Height);
-                    AddPiece(sb, "shade4", "1", sel.Right, sel.Top, W - sel.Right, sel.Height);
+                    AddPiece(sb, "shade4", "1", sel.Right, sel.Top, sn.W - sel.Right, sel.Height);
                 }
-                lock (obsPng)
-                    for (int i = 1; i <= 4; i++)
-                    {
-                        if (!obsPng.ContainsKey("shade" + i)) obsPng["shade" + i] = solidPng(Color.FromArgb(140, 0, 0, 0));
-                        if (!obsPng.ContainsKey("gold" + i)) obsPng["gold" + i] = solidPng(Color.FromArgb(255, 232, 178, 54));
-                    }
                 AddPiece(sb, "gold1", "1", sel.X, sel.Y, sel.Width, 2);
                 AddPiece(sb, "gold2", "1", sel.X, sel.Bottom - 2, sel.Width, 2);
                 AddPiece(sb, "gold3", "1", sel.X, sel.Y, 2, sel.Height);
                 AddPiece(sb, "gold4", "1", sel.Right - 2, sel.Y, 2, sel.Height);
-                if (v.Marking)
-                    sb.Append(",{\"k\":\"pill\",\"t\":\"").Append(v.SizeText).Append("\",\"x\":").Append(v.Selection.Left).Append(",\"y\":").Append(v.Selection.Bottom + 6).Append('}');
+                sb.Append(",{\"k\":\"pill\",\"t\":\"").Append(sn.Size).Append("\",\"x\":").Append(sel.Left).Append(",\"y\":").Append(sel.Bottom + 6).Append('}');
             }
             sb.Append("]}");
             return sb.ToString();
