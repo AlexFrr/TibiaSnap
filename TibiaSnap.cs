@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.2.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.2",
+                "Smoother." },
             new string[] { "1.5.1",
                 "Small improvements." },
             new string[] { "1.5.0",
@@ -1916,12 +1918,14 @@ namespace TibiaSnap
             {
                 obsServer.Port = settings.ObsPort;
                 obsServer.Title = "TibiaSnap";
-                obsServer.Frame = () =>
+                obsServer.Frame = null;
+                obsServer.State = () =>
                 {
-                    byte[] png = null;
-                    try { invoker.Invoke((Action)(() => png = RenderViewer())); } catch { }
-                    return png;
+                    string js = null;
+                    try { invoker.Invoke((Action)(() => js = ViewerState())); } catch { }
+                    return js;
                 };
+                obsServer.Box = k => { byte[] b; lock (obsPng) return obsPng.TryGetValue(k, out b) ? b : null; };
                 obsServer.Start();
                 if (!obsServer.Running) ShowTip(obsServer.Status, ToolTipIcon.Warning);
             }
@@ -1934,36 +1938,62 @@ namespace TibiaSnap
             catch { }
         }
 
-        byte[] RenderViewer()
+        // OBS gets the viewer as 2 pictures: the screenshot (made once per viewer) and the marked area (only when it changes)
+        readonly System.Collections.Generic.Dictionary<string, byte[]> obsPng = new System.Collections.Generic.Dictionary<string, byte[]>();
+        readonly System.Collections.Generic.Dictionary<string, string> obsVer = new System.Collections.Generic.Dictionary<string, string>();
+
+        string ViewerState()
         {
             ViewerForm v = currentViewer;
-            if (v == null || v.IsDisposed || !v.Visible || v.Width < 10 || v.Height < 10) return null;
-            using (Bitmap b = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
+            if (v == null || v.IsDisposed || !v.Visible || v.Width < 10 || v.Height < 10)
             {
-                using (Graphics g = Graphics.FromImage(b))
+                lock (obsPng) { obsPng.Clear(); obsVer.Clear(); }
+                return "{\"w\":0,\"h\":0,\"boxes\":[]}";
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.Append("{\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append(",\"boxes\":[");
+            string vk = "view" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v);
+            string have;
+            bool need;
+            lock (obsPng) need = !obsVer.TryGetValue(vk, out have);
+            if (need)
+            {
+                // the screenshot as the viewer shows it, once
+                using (Bitmap vb = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
+                using (Bitmap o = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
                 {
-                    g.Clear(Color.Transparent);
-                    using (Bitmap vb = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
+                    v.DrawToBitmap(vb, new Rectangle(0, 0, v.Width, v.Height));
+                    using (Graphics g = Graphics.FromImage(o))
+                    using (ImageAttributes ia = new ImageAttributes())
                     {
-                        v.DrawToBitmap(vb, new Rectangle(0, 0, v.Width, v.Height));
                         ColorMatrix cm = new ColorMatrix();
                         cm.Matrix33 = (float)v.Opacity;
-                        using (ImageAttributes ia = new ImageAttributes())
-                        {
-                            ia.SetColorMatrix(cm);
-                            g.DrawImage(vb, new Rectangle(0, 0, v.Width, v.Height), 0, 0, v.Width, v.Height, GraphicsUnit.Pixel, ia);
-                        }
+                        ia.SetColorMatrix(cm);
+                        g.DrawImage(vb, new Rectangle(0, 0, v.Width, v.Height), 0, 0, v.Width, v.Height, GraphicsUnit.Pixel, ia);
                     }
-                    Form sw = v.MarkedWindow;
-                    if (sw != null && !sw.IsDisposed && sw.Visible && sw.Width > 0 && sw.Height > 0)
-                        using (Bitmap sb = new Bitmap(sw.Width, sw.Height, PixelFormat.Format32bppArgb))
-                        {
-                            sw.DrawToBitmap(sb, new Rectangle(0, 0, sw.Width, sw.Height));
-                            g.DrawImage(sb, sw.Left - v.Left, sw.Top - v.Top, sw.Width, sw.Height);
-                        }
+                    byte[] png = OverlayServer.Png(o);
+                    lock (obsPng) { obsPng.Clear(); obsVer.Clear(); obsPng[vk] = png; obsVer[vk] = "1"; }
                 }
-                return OverlayServer.Png(b);
             }
+            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"1\",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
+
+            Form sw = v.MarkedWindow;
+            if (sw != null && !sw.IsDisposed && sw.Visible && sw.Width > 0 && sw.Height > 0)
+            {
+                string sv = sw.Left + "_" + sw.Top + "_" + sw.Width + "_" + sw.Height;
+                lock (obsPng) need = !obsVer.TryGetValue("sel", out have) || have != sv;
+                if (need)
+                    using (Bitmap sbm = new Bitmap(sw.Width, sw.Height, PixelFormat.Format32bppArgb))
+                    {
+                        sw.DrawToBitmap(sbm, new Rectangle(0, 0, sw.Width, sw.Height));
+                        byte[] png = OverlayServer.Png(sbm);
+                        lock (obsPng) { obsPng["sel"] = png; obsVer["sel"] = sv; }
+                    }
+                sb.Append(",{\"k\":\"sel\",\"v\":\"").Append(Math.Abs(sv.GetHashCode())).Append("\",\"x\":").Append(sw.Left - v.Left)
+                  .Append(",\"y\":").Append(sw.Top - v.Top).Append(",\"w\":").Append(sw.Width).Append(",\"h\":").Append(sw.Height).Append('}');
+            }
+            sb.Append("]}");
+            return sb.ToString();
         }
 
         void ExitApp()
