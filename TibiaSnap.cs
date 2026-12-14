@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.4.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.4",
+                "Smoother." },
             new string[] { "1.5.3",
                 "Bug fixes." },
             new string[] { "1.5.2",
@@ -1937,8 +1939,17 @@ namespace TibiaSnap
                 obsServer.Frame = null;
                 obsServer.State = () =>
                 {
+                    // the viewer thread only draws the picture (quick); squeezing it into a JPEG happens here, in the background
                     string js = null;
-                    try { invoker.Invoke((Action)(() => js = ViewerState())); } catch { }
+                    System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>> fresh = null;
+                    try { invoker.Invoke((Action)(() => js = ViewerState(out fresh))); } catch { }
+                    if (fresh != null)
+                        foreach (System.Collections.Generic.KeyValuePair<string, Bitmap> kv in fresh)
+                            using (Bitmap bm = kv.Value)
+                            {
+                                byte[] jpg = OverlayServer.Jpeg(bm, 88);
+                                lock (obsPng) obsPng[kv.Key] = jpg;
+                            }
                     return js;
                 };
                 obsServer.Box = k => { byte[] b; lock (obsPng) return obsPng.TryGetValue(k, out b) ? b : null; };
@@ -1960,45 +1971,47 @@ namespace TibiaSnap
 
         DateTime obsViewAt = DateTime.MinValue;
 
-        string ViewerState()
+        string ViewerState(out System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>> fresh)
         {
+            fresh = null;
             ViewerForm v = currentViewer;
             if (v == null || v.IsDisposed || !v.Visible || v.Width < 10 || v.Height < 10)
             {
                 lock (obsPng) { obsPng.Clear(); obsVer.Clear(); }
                 return "{\"w\":0,\"h\":0,\"boxes\":[]}";
             }
+            fresh = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>>();
+            // OBS shows it at most 1920 wide anyway - drawing it smaller keeps everything smooth
+            float scale = Math.Min(1f, 1920f / v.Width);
             StringBuilder sb = new StringBuilder();
             sb.Append("{\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append(",\"boxes\":[");
+
             string vk = "view" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v);
             string want = v.PaintCount.ToString();
             string have;
             bool need;
-            lock (obsPng) need = !obsVer.TryGetValue(vk, out have) || (have != want && (DateTime.UtcNow - obsViewAt).TotalMilliseconds > 250);
+            lock (obsPng) need = !obsVer.TryGetValue(vk, out have) || (have != want && (DateTime.UtcNow - obsViewAt).TotalMilliseconds > 200);
             if (need)
             {
-                using (Bitmap vb = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
-                using (Bitmap o = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
+                int bw = Math.Max(1, (int)(v.Width * scale)), bh = Math.Max(1, (int)(v.Height * scale));
+                Bitmap vb = new Bitmap(bw, bh, PixelFormat.Format24bppRgb);
+                using (Graphics vg = Graphics.FromImage(vb))
                 {
-                    using (Graphics vg = Graphics.FromImage(vb)) v.RenderTo(vg);
-                    using (Graphics g = Graphics.FromImage(o))
-                    using (ImageAttributes ia = new ImageAttributes())
-                    {
-                        ColorMatrix cm = new ColorMatrix();
-                        cm.Matrix33 = (float)v.Opacity;   // as see-through as on your screen
-                        ia.SetColorMatrix(cm);
-                        g.DrawImage(vb, new Rectangle(0, 0, v.Width, v.Height), 0, 0, v.Width, v.Height, GraphicsUnit.Pixel, ia);
-                    }
-                    byte[] png = OverlayServer.Png(o);
-                    lock (obsPng)
-                    {
-                        foreach (string k in new System.Collections.Generic.List<string>(obsPng.Keys)) if (k.StartsWith("view") && k != vk) { obsPng.Remove(k); obsVer.Remove(k); }
-                        obsPng[vk] = png; obsVer[vk] = want; have = want;
-                    }
-                    obsViewAt = DateTime.UtcNow;
+                    vg.ScaleTransform(scale, scale);
+                    v.RenderTo(vg);
                 }
+                fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>(vk, vb));
+                lock (obsPng)
+                {
+                    foreach (string k in new System.Collections.Generic.List<string>(obsVer.Keys)) if (k.StartsWith("view") && k != vk) { obsPng.Remove(k); obsVer.Remove(k); }
+                    obsVer[vk] = want;
+                }
+                have = want;
+                obsViewAt = DateTime.UtcNow;
             }
-            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"").Append(have).Append("\",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
+            string op = ((float)v.Opacity).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"").Append(have).Append("\",\"o\":").Append(op)
+              .Append(",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
 
             SelWindow sw = v.MarkedWindow;
             if (sw != null && !sw.IsDisposed && sw.Visible && sw.Width > 0 && sw.Height > 0)
@@ -2006,12 +2019,12 @@ namespace TibiaSnap
                 string sv = sw.Left + "_" + sw.Top + "_" + sw.Width + "_" + sw.Height;
                 lock (obsPng) need = !obsVer.TryGetValue("sel", out have) || have != sv;
                 if (need)
-                    using (Bitmap sbm = new Bitmap(sw.Width, sw.Height, PixelFormat.Format32bppArgb))
-                    {
-                        using (Graphics sg = Graphics.FromImage(sbm)) sw.RenderTo(sg);
-                        byte[] png = OverlayServer.Png(sbm);
-                        lock (obsPng) { obsPng["sel"] = png; obsVer["sel"] = sv; }
-                    }
+                {
+                    Bitmap sbm = new Bitmap(sw.Width, sw.Height, PixelFormat.Format24bppRgb);
+                    using (Graphics sg = Graphics.FromImage(sbm)) sw.RenderTo(sg);
+                    fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>("sel", sbm));
+                    lock (obsPng) obsVer["sel"] = sv;
+                }
                 sb.Append(",{\"k\":\"sel\",\"v\":\"").Append(Math.Abs(sv.GetHashCode())).Append("\",\"x\":").Append(sw.Left - v.Left)
                   .Append(",\"y\":").Append(sw.Top - v.Top).Append(",\"w\":").Append(sw.Width).Append(",\"h\":").Append(sw.Height).Append('}');
             }

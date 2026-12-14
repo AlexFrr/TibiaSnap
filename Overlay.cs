@@ -91,7 +91,9 @@ namespace TibiaSnap
                         int q = k.IndexOf('/'); if (q >= 0) k = k.Substring(0, q);
                         byte[] png = null;
                         try { png = Box(Uri.UnescapeDataString(k)); } catch { }
-                        Write(ns, "200 OK", "image/png", png ?? Empty());
+                        byte[] body = png ?? Empty();
+                        bool jpg = body.Length > 2 && body[0] == 0xFF && body[1] == 0xD8;
+                        Write(ns, "200 OK", jpg ? "image/jpeg" : "image/png", body);
                     }
                     else if (path.StartsWith("/frame"))
                     {
@@ -162,11 +164,24 @@ namespace TibiaSnap
                    " for(var i=0;i<st.boxes.length;i++){var b=st.boxes[i];seen[b.k]=1;var im=imgs[b.k];" +
                    "  if(!im){im=document.createElement('img');root.appendChild(im);imgs[b.k]=im;}" +
                    "  var src='/box/'+encodeURIComponent(b.k)+'/'+b.v+'.png';if(im.getAttribute('src')!==src)im.setAttribute('src',src);" +
-                   "  im.style.left=b.x+'px';im.style.top=b.y+'px';im.style.width=b.w+'px';im.style.height=b.h+'px';}" +
+                   "  im.style.left=b.x+'px';im.style.top=b.y+'px';im.style.width=b.w+'px';im.style.height=b.h+'px';im.style.opacity=(b.o===undefined?1:b.o);}" +
                    " for(var k in imgs){if(!seen[k]){root.removeChild(imgs[k]);delete imgs[k];}}}" +
                    "function tick(){fetch('/state?'+Date.now(),{cache:'no-store'}).then(function(r){return r.json();})" +
                    ".then(function(st){apply(st);setTimeout(tick,100);}).catch(function(){setTimeout(tick,1000);});}tick();" +
                    "</script></body></html>";
+        }
+
+        public static byte[] Jpeg(Bitmap b, long quality)
+        {
+            ImageCodecInfo codec = null;
+            foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") codec = c;
+            using (MemoryStream ms = new MemoryStream())
+            using (EncoderParameters ep = new EncoderParameters(1))
+            {
+                ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+                b.Save(ms, codec, ep);
+                return ms.ToArray();
+            }
         }
 
         public static byte[] Png(Bitmap b)
