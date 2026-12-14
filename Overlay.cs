@@ -17,6 +17,7 @@ namespace TibiaSnap
         public Func<byte[]> Frame;          // PNG of the current overlay (one big picture)
         public Func<string> State;          // or: JSON list of small boxes ...
         public Func<string, byte[]> Box;    // ... and the PNG of one box
+        public Func<string> State2;         // newer page: boxes can be cut out ("c") or be text ("t")
         public string Title = "Overlay";
         public volatile string Status = "Off";
         TcpListener listener;
@@ -79,7 +80,13 @@ namespace TibiaSnap
                     string first = req.ToString().Split('\n')[0];
                     string[] parts = first.Split(' ');
                     string path = parts.Length > 1 ? parts[1] : "/";
-                    if (path.StartsWith("/state") && State != null)
+                    if (path.StartsWith("/state2") && State2 != null)
+                    {
+                        string js = null;
+                        try { js = State2(); } catch { }
+                        Write(ns, "200 OK", "application/json", Encoding.UTF8.GetBytes(js ?? "{\"w\":0,\"h\":0,\"boxes\":[]}"));
+                    }
+                    else if (path.StartsWith("/state") && State != null)
                     {
                         string js = null;
                         try { js = State(); } catch { }
@@ -137,6 +144,7 @@ namespace TibiaSnap
         // the page OBS shows: the overlay picture, refreshed about 10 times a second, stretched to the source size
         string Page()
         {
+            if (State2 != null) return BoxPage2();
             if (State != null) return BoxPage();
             return "<!DOCTYPE html><html><head><meta charset='utf-8'><title>" + Title + "</title><style>" +
                    "html,body{margin:0;padding:0;background:transparent;overflow:hidden;width:100%;height:100%}" +
@@ -168,6 +176,33 @@ namespace TibiaSnap
                    " for(var k in imgs){if(!seen[k]){root.removeChild(imgs[k]);delete imgs[k];}}}" +
                    "function tick(){fetch('/state?'+Date.now(),{cache:'no-store'}).then(function(r){return r.json();})" +
                    ".then(function(st){apply(st);setTimeout(tick,100);}).catch(function(){setTimeout(tick,1000);});}tick();" +
+                   "</script></body></html>";
+        }
+
+        // pictures are only loaded when they change; the marked area is cut out of a picture already loaded,
+        // and the size label is text - so while you drag, only a few numbers travel, ~30 times a second
+        string BoxPage2()
+        {
+            return "<!DOCTYPE html><html><head><meta charset='utf-8'><title>" + Title + "</title><style>" +
+                   "html,body{margin:0;padding:0;background:transparent;overflow:hidden;width:100%;height:100%}" +
+                   "#r{position:absolute;left:0;top:0;transform-origin:0 0}#r img{position:absolute}" +
+                   "#r div{position:absolute;white-space:nowrap;background:rgba(20,20,24,.75);color:#fff;font:bold 12px 'Segoe UI',sans-serif;padding:4px 10px}" +
+                   "</style></head><body><div id='r'></div><script>" +
+                   "var root=document.getElementById('r'),els={};" +
+                   "function apply(st){" +
+                   " if(st.w>0&&st.h>0){var s=Math.min(window.innerWidth/st.w,window.innerHeight/st.h);" +
+                   "  root.style.width=st.w+'px';root.style.height=st.h+'px';root.style.transform='scale('+s+')';}" +
+                   " var seen={};" +
+                   " for(var i=0;i<st.boxes.length;i++){var b=st.boxes[i];seen[b.k]=1;var el=els[b.k];" +
+                   "  if(!el){el=document.createElement(b.t!==undefined?'div':'img');root.appendChild(el);els[b.k]=el;}" +
+                   "  if(b.t!==undefined){if(el.textContent!==b.t)el.textContent=b.t;}" +
+                   "  else{var src='/box/'+encodeURIComponent(b.k)+'/'+b.v+'.png';if(el.getAttribute('src')!==src)el.setAttribute('src',src);" +
+                   "   el.style.width=b.w+'px';el.style.height=b.h+'px';}" +
+                   "  el.style.left=b.x+'px';el.style.top=b.y+'px';" +
+                   "  if(b.c){el.style.clipPath='inset('+b.c[1]+'px '+(b.w-b.c[0]-b.c[2])+'px '+(b.h-b.c[1]-b.c[3])+'px '+b.c[0]+'px)';}else if(el.style.clipPath)el.style.clipPath='';}" +
+                   " for(var k in els){if(!seen[k]){root.removeChild(els[k]);delete els[k];}}}" +
+                   "function tick(){fetch('/state2?'+Date.now(),{cache:'no-store'}).then(function(r){return r.json();})" +
+                   ".then(function(st){apply(st);setTimeout(tick,30);}).catch(function(){setTimeout(tick,1000);});}tick();" +
                    "</script></body></html>";
         }
 
