@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.8.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.9.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.9",
+                "TibiaSnap gives Tibia priority for the CPU, so it can never slow the game down." },
             new string[] { "1.5.8",
                 "Smoother." },
             new string[] { "1.5.7",
@@ -116,6 +118,7 @@ namespace TibiaSnap
         [STAThread]
         static void Main(string[] args)
         {
+            try { System.Diagnostics.Process.GetCurrentProcess().PriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal; } catch { }
             // real pixels on scaled (125%/150%) screens = sharp image, no Windows stretching
             try { SetProcessDpiAwareness(2); }        // per monitor (Win 8.1+)
             catch { try { SetProcessDPIAware(); } catch { } }
