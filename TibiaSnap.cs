@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.5.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.6.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.6",
+                "Smoother." },
             new string[] { "1.5.5",
                 "Bug fixes." },
             new string[] { "1.5.4",
@@ -625,6 +627,59 @@ namespace TibiaSnap
             RectangleF r = new RectangleF(x, at.Y, sz.Width + 20, sz.Height + 8);
             g.FillRectangle(PillBrush, r);
             g.DrawString(text, font, Brushes.White, r.X + 10, r.Y + 4);
+        }
+
+        // ---- for OBS: the parts that change while you mark an area are sent separately (small), the screenshot itself stays ----
+        public bool Marking { get { return dragging && sel.Width > 0 && sel.Height > 0; } }
+        public Rectangle Selection { get { return sel; } }
+        public bool SeeThrough { get { return seeThrough; } }
+        public bool HintShown { get { return !Marking && showHint && hintVisible; } }
+
+        // bars + screenshot + frame (+ the hint), without anything of the marking
+        public void RenderBase(Graphics g)
+        {
+            Rectangle ir = img.ImageRect;
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            using (Region bars = new Region(ClientRectangle))
+            {
+                bars.Exclude(ir);
+                g.FillRegion(Brushes.Black, bars);
+            }
+            g.DrawImage(img.Dim ?? img.Scaled, ir);
+            g.CompositingMode = CompositingMode.SourceOver;
+            g.PixelOffsetMode = PixelOffsetMode.Default;
+            if (seeThrough) g.DrawRectangle(FramePen, ir.X + 1, ir.Y + 1, ir.Width - 3, ir.Height - 3);
+            if (HintShown)
+            {
+                string close = keepFocus ? "Right-click = close" : "Esc / right-click = close";
+                string whole = keepFocus ? "Double-click = whole screenshot" : "Enter = whole screenshot";
+                string hint = cropEnabled
+                    ? "Drag to copy a part   \u00B7   " + whole + "   \u00B7   " + close
+                    : (keepFocus ? "Double-click = copy screenshot" : "Enter = copy screenshot") + "   \u00B7   " + close;
+                DrawPill(g, hint, HintFont, new Point(ir.X + ir.Width / 2, ir.Y + 18), true);
+            }
+        }
+
+        // the little "123 x 45" size label under the marked area: its picture and where it goes
+        public Bitmap RenderSizePill(out Rectangle where)
+        {
+            Rectangle src = ToSource(sel);
+            string text = src.Width + " x " + src.Height;
+            using (Bitmap tmp = new Bitmap(1, 1))
+            using (Graphics tg = Graphics.FromImage(tmp))
+            {
+                SizeF sz = tg.MeasureString(text, SizeFont);
+                where = new Rectangle(sel.Left, sel.Bottom + 6, (int)Math.Ceiling(sz.Width + 20), (int)Math.Ceiling(sz.Height + 8));
+            }
+            Bitmap b = new Bitmap(where.Width, where.Height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.Clear(Color.Transparent);
+                DrawPill(g, text, SizeFont, new Point(0, 0), false);
+            }
+            return b;
         }
 
         // screen selection -> pixels in the full-res screenshot
@@ -1989,6 +2044,17 @@ namespace TibiaSnap
         DateTime obsViewAt = DateTime.MinValue;
         volatile float freshOpacity = 1f;
 
+        static byte[] solidPng(Color c)
+        {
+            using (Bitmap b = new Bitmap(1, 1, PixelFormat.Format32bppArgb)) { b.SetPixel(0, 0, c); return OverlayServer.Png(b); }
+        }
+
+        void AddPiece(StringBuilder sb, string k, string v, int x, int y, int w, int h)
+        {
+            sb.Append(",{\"k\":\"").Append(k).Append("\",\"v\":\"").Append(v).Append("\",\"x\":").Append(x).Append(",\"y\":").Append(y)
+              .Append(",\"w\":").Append(w).Append(",\"h\":").Append(h).Append('}');
+        }
+
         string ViewerState(out System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>> fresh)
         {
             fresh = null;
@@ -1999,16 +2065,16 @@ namespace TibiaSnap
                 return "{\"w\":0,\"h\":0,\"boxes\":[]}";
             }
             fresh = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>>();
-            // OBS shows it at most 1920 wide anyway - drawing it smaller keeps everything smooth
-            float scale = Math.Min(1f, 1920f / v.Width);
+            float scale = Math.Min(1f, 1920f / v.Width);   // OBS shows it at most 1920 wide anyway
             StringBuilder sb = new StringBuilder();
             sb.Append("{\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append(",\"boxes\":[");
 
+            // 1) the screenshot itself - only made again when the hint shows / hides, never while you drag
             string vk = "view" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v);
-            string want = v.PaintCount.ToString();
+            string want = v.HintShown ? "h" : "n";
             string have;
             bool need;
-            lock (obsPng) need = !obsVer.TryGetValue(vk, out have) || (have != want && (DateTime.UtcNow - obsViewAt).TotalMilliseconds > 200);
+            lock (obsPng) need = !obsVer.TryGetValue(vk, out have) || have != want;
             if (need)
             {
                 int bw = Math.Max(1, (int)(v.Width * scale)), bh = Math.Max(1, (int)(v.Height * scale));
@@ -2016,7 +2082,7 @@ namespace TibiaSnap
                 using (Graphics vg = Graphics.FromImage(vb))
                 {
                     vg.ScaleTransform(scale, scale);
-                    v.RenderTo(vg);
+                    v.RenderBase(vg);
                 }
                 fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>(vk, vb));
                 lock (obsPng)
@@ -2025,26 +2091,66 @@ namespace TibiaSnap
                     obsVer[vk] = want;
                 }
                 have = want;
-                obsViewAt = DateTime.UtcNow;
             }
             freshOpacity = (float)v.Opacity;
-            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"").Append(have)
-              .Append("\",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
+            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"").Append(have).Append("\",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
 
-            SelWindow sw = v.MarkedWindow;
-            if (sw != null && !sw.IsDisposed && sw.Visible && sw.Width > 0 && sw.Height > 0)
+            // 2) while marking: the small changing pieces
+            if (v.Marking)
             {
-                string sv = sw.Left + "_" + sw.Top + "_" + sw.Width + "_" + sw.Height;
-                lock (obsPng) need = !obsVer.TryGetValue("sel", out have) || have != sv;
-                if (need)
+                Rectangle sel = v.Selection;
+                lock (obsPng)
+                    for (int i = 1; i <= 4; i++)
+                    {
+                        if (!obsPng.ContainsKey("shade" + i)) obsPng["shade" + i] = solidPng(Color.FromArgb(140, 0, 0, 0));
+                        if (!obsPng.ContainsKey("gold" + i)) obsPng["gold" + i] = solidPng(Color.FromArgb(255, 232, 178, 54));
+                    }
+                if (!v.SeeThrough)
                 {
-                    Bitmap sbm = new Bitmap(sw.Width, sw.Height, PixelFormat.Format24bppRgb);
-                    using (Graphics sg = Graphics.FromImage(sbm)) sw.RenderTo(sg);
-                    fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>("sel", sbm));
-                    lock (obsPng) obsVer["sel"] = sv;
+                    // solid mode: darken around the box + gold border (stretched 1-pixel pictures, nothing to redraw)
+                    int W = v.Width, H = v.Height;
+                    AddPiece(sb, "shade1", "1", 0, 0, W, sel.Top);
+                    AddPiece(sb, "shade2", "1", 0, sel.Bottom, W, H - sel.Bottom);
+                    AddPiece(sb, "shade3", "1", 0, sel.Top, sel.Left, sel.Height);
+                    AddPiece(sb, "shade4", "1", sel.Right, sel.Top, W - sel.Right, sel.Height);
+                    AddPiece(sb, "gold1", "1", sel.X, sel.Y, sel.Width, 2);
+                    AddPiece(sb, "gold2", "1", sel.X, sel.Bottom - 2, sel.Width, 2);
+                    AddPiece(sb, "gold3", "1", sel.X, sel.Y, 2, sel.Height);
+                    AddPiece(sb, "gold4", "1", sel.Right - 2, sel.Y, 2, sel.Height);
                 }
-                sb.Append(",{\"k\":\"sel\",\"v\":\"").Append(Math.Abs(sv.GetHashCode())).Append("\",\"x\":").Append(sw.Left - v.Left)
-                  .Append(",\"y\":").Append(sw.Top - v.Top).Append(",\"w\":").Append(sw.Width).Append(",\"h\":").Append(sw.Height).Append('}');
+                // size label (tiny)
+                Rectangle pr;
+                Bitmap pill = v.RenderSizePill(out pr);
+                string pv = pr.X + "_" + pr.Y + "_" + pr.Width;
+                fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>("pill", pill));
+                AddPiece(sb, "pill", Math.Abs(pv.GetHashCode()).ToString(), pr.X, pr.Y, pr.Width, pr.Height);
+            }
+
+            // 3) see-through mode: the solid marked area on top (made again at most ~6 times a second)
+            if (v.SeeThrough)
+            {
+                {
+                    // see-through mode: the solid marked area (made again at most ~6 times a second)
+                    SelWindow sw = v.MarkedWindow;
+                    if (sw != null && !sw.IsDisposed && sw.Visible && sw.Width > 0 && sw.Height > 0)
+                    {
+                        string sv = sw.Left + "_" + sw.Top + "_" + sw.Width + "_" + sw.Height;
+                        lock (obsPng) need = !obsVer.TryGetValue("sel", out have);
+                        if (need || (have != sv && (DateTime.UtcNow - obsViewAt).TotalMilliseconds > 160))
+                        {
+                            float ss = Math.Min(1f, scale);
+                            Bitmap sbm = new Bitmap(Math.Max(1, (int)(sw.Width * ss)), Math.Max(1, (int)(sw.Height * ss)), PixelFormat.Format24bppRgb);
+                            using (Graphics sg = Graphics.FromImage(sbm)) { sg.ScaleTransform(ss, ss); sw.RenderTo(sg); }
+                            fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>("sel", sbm));
+                            lock (obsPng) obsVer["sel"] = sv;
+                            have = sv;
+                            obsViewAt = DateTime.UtcNow;
+                        }
+                        // show the last picture at its last size, so it never looks stretched while you drag
+                        string[] p = have.Split('_');
+                        AddPiece(sb, "sel", Math.Abs(have.GetHashCode()).ToString(), int.Parse(p[0]) - v.Left, int.Parse(p[1]) - v.Top, int.Parse(p[2]), int.Parse(p[3]));
+                    }
+                }
             }
             sb.Append("]}");
             return sb.ToString();
