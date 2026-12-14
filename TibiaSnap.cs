@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.5.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.5",
+                "Bug fixes." },
             new string[] { "1.5.4",
                 "Smoother." },
             new string[] { "1.5.3",
@@ -1947,8 +1949,23 @@ namespace TibiaSnap
                         foreach (System.Collections.Generic.KeyValuePair<string, Bitmap> kv in fresh)
                             using (Bitmap bm = kv.Value)
                             {
-                                byte[] jpg = OverlayServer.Jpeg(bm, 88);
-                                lock (obsPng) obsPng[kv.Key] = jpg;
+                                byte[] png;
+                                if (kv.Key.StartsWith("view") && freshOpacity < 0.999f)
+                                    using (Bitmap o = new Bitmap(bm.Width, bm.Height, PixelFormat.Format32bppArgb))
+                                    {
+                                        // as see-through as the viewer on your screen, baked into the picture
+                                        using (Graphics g = Graphics.FromImage(o))
+                                        using (ImageAttributes ia = new ImageAttributes())
+                                        {
+                                            ColorMatrix cm = new ColorMatrix();
+                                            cm.Matrix33 = freshOpacity;
+                                            ia.SetColorMatrix(cm);
+                                            g.DrawImage(bm, new Rectangle(0, 0, bm.Width, bm.Height), 0, 0, bm.Width, bm.Height, GraphicsUnit.Pixel, ia);
+                                        }
+                                        png = OverlayServer.Png(o);
+                                    }
+                                else png = OverlayServer.Png(bm);
+                                lock (obsPng) obsPng[kv.Key] = png;
                             }
                     return js;
                 };
@@ -1970,6 +1987,7 @@ namespace TibiaSnap
         readonly System.Collections.Generic.Dictionary<string, string> obsVer = new System.Collections.Generic.Dictionary<string, string>();
 
         DateTime obsViewAt = DateTime.MinValue;
+        volatile float freshOpacity = 1f;
 
         string ViewerState(out System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, Bitmap>> fresh)
         {
@@ -2009,9 +2027,9 @@ namespace TibiaSnap
                 have = want;
                 obsViewAt = DateTime.UtcNow;
             }
-            string op = ((float)v.Opacity).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"").Append(have).Append("\",\"o\":").Append(op)
-              .Append(",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
+            freshOpacity = (float)v.Opacity;
+            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"").Append(have)
+              .Append("\",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
 
             SelWindow sw = v.MarkedWindow;
             if (sw != null && !sw.IsDisposed && sw.Visible && sw.Width > 0 && sw.Height > 0)
