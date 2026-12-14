@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.3.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.3",
+                "Bug fixes." },
             new string[] { "1.5.2",
                 "Smoother." },
             new string[] { "1.5.1",
@@ -492,7 +494,7 @@ namespace TibiaSnap
         readonly bool seeThrough;  // some transparency is on
         readonly int selOpacity;
         SelWindow selWin;          // solid copy of the marked area, on top of the see-through viewer
-        public Form MarkedWindow { get { return selWin; } }
+        public SelWindow MarkedWindow { get { return selWin; } }
 
         bool dragging;
         bool hintVisible = true;
@@ -546,8 +548,20 @@ namespace TibiaSnap
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
         }
 
+        public int PaintCount;   // goes up whenever the viewer looks different (for OBS)
+        bool rendering;
+
+        // the viewer exactly as it looks on screen, drawn into any picture (for OBS)
+        public void RenderTo(Graphics g)
+        {
+            rendering = true;
+            try { OnPaint(new PaintEventArgs(g, ClientRectangle)); }
+            finally { rendering = false; }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (!rendering) PaintCount++;
             Graphics g = e.Graphics;
             Rectangle ir = img.ImageRect;
 
@@ -808,6 +822,8 @@ namespace TibiaSnap
             Invalidate();
             Update(); // paint now, not "sometime later"
         }
+
+        public void RenderTo(Graphics g) { OnPaint(new PaintEventArgs(g, ClientRectangle)); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -1942,6 +1958,8 @@ namespace TibiaSnap
         readonly System.Collections.Generic.Dictionary<string, byte[]> obsPng = new System.Collections.Generic.Dictionary<string, byte[]>();
         readonly System.Collections.Generic.Dictionary<string, string> obsVer = new System.Collections.Generic.Dictionary<string, string>();
 
+        DateTime obsViewAt = DateTime.MinValue;
+
         string ViewerState()
         {
             ViewerForm v = currentViewer;
@@ -1953,31 +1971,36 @@ namespace TibiaSnap
             StringBuilder sb = new StringBuilder();
             sb.Append("{\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append(",\"boxes\":[");
             string vk = "view" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v);
+            string want = v.PaintCount.ToString();
             string have;
             bool need;
-            lock (obsPng) need = !obsVer.TryGetValue(vk, out have);
+            lock (obsPng) need = !obsVer.TryGetValue(vk, out have) || (have != want && (DateTime.UtcNow - obsViewAt).TotalMilliseconds > 250);
             if (need)
             {
-                // the screenshot as the viewer shows it, once
                 using (Bitmap vb = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
                 using (Bitmap o = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
                 {
-                    v.DrawToBitmap(vb, new Rectangle(0, 0, v.Width, v.Height));
+                    using (Graphics vg = Graphics.FromImage(vb)) v.RenderTo(vg);
                     using (Graphics g = Graphics.FromImage(o))
                     using (ImageAttributes ia = new ImageAttributes())
                     {
                         ColorMatrix cm = new ColorMatrix();
-                        cm.Matrix33 = (float)v.Opacity;
+                        cm.Matrix33 = (float)v.Opacity;   // as see-through as on your screen
                         ia.SetColorMatrix(cm);
                         g.DrawImage(vb, new Rectangle(0, 0, v.Width, v.Height), 0, 0, v.Width, v.Height, GraphicsUnit.Pixel, ia);
                     }
                     byte[] png = OverlayServer.Png(o);
-                    lock (obsPng) { obsPng.Clear(); obsVer.Clear(); obsPng[vk] = png; obsVer[vk] = "1"; }
+                    lock (obsPng)
+                    {
+                        foreach (string k in new System.Collections.Generic.List<string>(obsPng.Keys)) if (k.StartsWith("view") && k != vk) { obsPng.Remove(k); obsVer.Remove(k); }
+                        obsPng[vk] = png; obsVer[vk] = want; have = want;
+                    }
+                    obsViewAt = DateTime.UtcNow;
                 }
             }
-            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"1\",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
+            sb.Append("{\"k\":\"").Append(vk).Append("\",\"v\":\"").Append(have).Append("\",\"x\":0,\"y\":0,\"w\":").Append(v.Width).Append(",\"h\":").Append(v.Height).Append('}');
 
-            Form sw = v.MarkedWindow;
+            SelWindow sw = v.MarkedWindow;
             if (sw != null && !sw.IsDisposed && sw.Visible && sw.Width > 0 && sw.Height > 0)
             {
                 string sv = sw.Left + "_" + sw.Top + "_" + sw.Width + "_" + sw.Height;
@@ -1985,7 +2008,7 @@ namespace TibiaSnap
                 if (need)
                     using (Bitmap sbm = new Bitmap(sw.Width, sw.Height, PixelFormat.Format32bppArgb))
                     {
-                        sw.DrawToBitmap(sbm, new Rectangle(0, 0, sw.Width, sw.Height));
+                        using (Graphics sg = Graphics.FromImage(sbm)) sw.RenderTo(sg);
                         byte[] png = OverlayServer.Png(sbm);
                         lock (obsPng) { obsPng["sel"] = png; obsVer["sel"] = sv; }
                     }
