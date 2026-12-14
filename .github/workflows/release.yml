@@ -9,7 +9,7 @@ name: Build & release
 on:
   push:
     branches: [main]
-    paths: ['TibiaSnap.cs', 'TibiaSnap.ico', '.github/workflows/release.yml']
+    paths: ['*.cs', 'TibiaSnap.ico', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
@@ -55,7 +55,7 @@ jobs:
         shell: pwsh
         run: |
           $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $csc /nologo /target:winexe /optimize+ /out:TibiaSnap.exe /win32icon:TibiaSnap.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll TibiaSnap.cs
+          & $csc /nologo /target:winexe /optimize+ /out:TibiaSnap.exe /win32icon:TibiaSnap.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll *.cs
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Publish release

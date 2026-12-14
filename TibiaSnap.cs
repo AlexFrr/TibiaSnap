@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.1.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.1",
+                "Small improvements." },
             new string[] { "1.5.0",
                 "Right-click while dragging now only cancels the box. Right-click again (or without a box) closes the viewer.",
                 "New: Ctrl + your screenshot key (e.g. Ctrl+End) opens your latest screenshot without taking a new one.",
@@ -245,6 +247,8 @@ namespace TibiaSnap
         public bool OwnViewer = true;
         public string CropMode = "builtin";   // builtin | snip | none
         public bool SaveCrops = true;
+        public bool ObsOverlay = false;       // OBS Browser Source link
+        public int ObsPort = 47812;
         public string OnPress = "viewer";     // viewer | copy | later
         public int ViewOpacity = 40;          // see-through viewer: whole screenshot %  (default = play mode)
         public int SelOpacity = 100;          // marked area %
@@ -303,6 +307,8 @@ namespace TibiaSnap
                         else if (key == "CropMode" && (val == "builtin" || val == "snip" || val == "none")) { s.CropMode = val; hasCropMode = true; }
                         else if (key == "AutoSnip") legacyNoSnip = val == "0";
                         else if (key == "SaveCrops") s.SaveCrops = val == "1";
+                        else if (key == "ObsOverlay") s.ObsOverlay = val == "1";
+                        else if (key == "ObsPort") { if (int.TryParse(val, out n) && n > 1024 && n < 65536) s.ObsPort = n; }
                         else if (key == "OnPress" && (val == "viewer" || val == "copy" || val == "later")) s.OnPress = val;
                         else if (key == "ViewOpacity") { if (int.TryParse(val, out n)) s.ViewOpacity = Math.Max(10, Math.Min(100, n)); }
                         else if (key == "SelOpacity") { } // marked area is always 100% now
@@ -343,6 +349,8 @@ namespace TibiaSnap
                     "OwnViewer=" + (OwnViewer ? "1" : "0"),
                     "CropMode=" + CropMode,
                     "SaveCrops=" + (SaveCrops ? "1" : "0"),
+                    "ObsOverlay=" + (ObsOverlay ? "1" : "0"),
+                    "ObsPort=" + ObsPort,
                     "OnPress=" + OnPress,
                     "ViewOpacity=" + ViewOpacity,
                     "SelOpacity=" + SelOpacity,
@@ -482,6 +490,7 @@ namespace TibiaSnap
         readonly bool seeThrough;  // some transparency is on
         readonly int selOpacity;
         SelWindow selWin;          // solid copy of the marked area, on top of the see-through viewer
+        public Form MarkedWindow { get { return selWin; } }
 
         bool dragging;
         bool hintVisible = true;
@@ -1181,6 +1190,7 @@ namespace TibiaSnap
                 ChooseFolder();
             }
             SetupWatcher();
+            ApplyObs();
 
             keyTimer = new System.Windows.Forms.Timer();
             keyTimer.Interval = 20;
@@ -1274,6 +1284,20 @@ namespace TibiaSnap
             viewerItem.Checked = settings.OwnViewer;
             viewerItem.CheckedChanged += (s, e) => { settings.OwnViewer = viewerItem.Checked; settings.Save(); };
             menu.Items.Add(viewerItem);
+
+            ToolStripMenuItem obsMenu = new ToolStripMenuItem("OBS");
+            ToolStripMenuItem obsOn = new ToolStripMenuItem("Show the viewer in OBS (Browser Source link)");
+            obsOn.CheckOnClick = true;
+            obsOn.Checked = settings.ObsOverlay;
+            obsOn.CheckedChanged += (s, e) =>
+            {
+                settings.ObsOverlay = obsOn.Checked; settings.Save(); ApplyObs();
+                if (obsOn.Checked) ShowTip("OBS: Sources > + > Browser, paste the link (copied), set it to the size of your Tibia game area and place it over your Tibia capture.", ToolTipIcon.Info);
+                if (obsOn.Checked) CopyObsLink();
+            };
+            obsMenu.DropDownItems.Add(obsOn);
+            obsMenu.DropDownItems.Add("Copy OBS link", null, (s, e) => CopyObsLink());
+            menu.Items.Add(obsMenu);
 
             autostartItem = new ToolStripMenuItem("Start with Windows");
             autostartItem.CheckOnClick = true;
@@ -1883,9 +1907,69 @@ namespace TibiaSnap
             if (openLatestItem != null) openLatestItem.Text = "Open latest screenshot (" + LatestName + " in Tibia)";
         }
 
+        // ---- OBS: the open screenshot viewer as a Browser Source (transparent when nothing is open) ----
+        readonly OverlayServer obsServer = new OverlayServer();
+
+        void ApplyObs()
+        {
+            if (settings.ObsOverlay)
+            {
+                obsServer.Port = settings.ObsPort;
+                obsServer.Title = "TibiaSnap";
+                obsServer.Frame = () =>
+                {
+                    byte[] png = null;
+                    try { invoker.Invoke((Action)(() => png = RenderViewer())); } catch { }
+                    return png;
+                };
+                obsServer.Start();
+                if (!obsServer.Running) ShowTip(obsServer.Status, ToolTipIcon.Warning);
+            }
+            else obsServer.Stop();
+        }
+
+        void CopyObsLink()
+        {
+            try { Clipboard.SetText("http://127.0.0.1:" + settings.ObsPort + "/"); ShowTip("OBS link copied: http://127.0.0.1:" + settings.ObsPort + "/", ToolTipIcon.Info); }
+            catch { }
+        }
+
+        byte[] RenderViewer()
+        {
+            ViewerForm v = currentViewer;
+            if (v == null || v.IsDisposed || !v.Visible || v.Width < 10 || v.Height < 10) return null;
+            using (Bitmap b = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(b))
+                {
+                    g.Clear(Color.Transparent);
+                    using (Bitmap vb = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppArgb))
+                    {
+                        v.DrawToBitmap(vb, new Rectangle(0, 0, v.Width, v.Height));
+                        ColorMatrix cm = new ColorMatrix();
+                        cm.Matrix33 = (float)v.Opacity;
+                        using (ImageAttributes ia = new ImageAttributes())
+                        {
+                            ia.SetColorMatrix(cm);
+                            g.DrawImage(vb, new Rectangle(0, 0, v.Width, v.Height), 0, 0, v.Width, v.Height, GraphicsUnit.Pixel, ia);
+                        }
+                    }
+                    Form sw = v.MarkedWindow;
+                    if (sw != null && !sw.IsDisposed && sw.Visible && sw.Width > 0 && sw.Height > 0)
+                        using (Bitmap sb = new Bitmap(sw.Width, sw.Height, PixelFormat.Format32bppArgb))
+                        {
+                            sw.DrawToBitmap(sb, new Rectangle(0, 0, sw.Width, sw.Height));
+                            g.DrawImage(sb, sw.Left - v.Left, sw.Top - v.Top, sw.Width, sw.Height);
+                        }
+                }
+                return OverlayServer.Png(b);
+            }
+        }
+
         void ExitApp()
         {
             keyTimer.Stop();
+            obsServer.Stop();
             if (updateTimer != null) updateTimer.Stop();
             if (watcher != null) { watcher.EnableRaisingEvents = false; watcher.Dispose(); }
             tray.Visible = false;

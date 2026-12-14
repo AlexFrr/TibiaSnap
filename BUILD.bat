@@ -11,7 +11,7 @@ if not exist "%CSC%" (
 )
 
 echo Building TibiaSnap.exe ...
-"%CSC%" /nologo /target:winexe /optimize+ /out:TibiaSnap.exe /win32icon:TibiaSnap.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll TibiaSnap.cs
+"%CSC%" /nologo /target:winexe /optimize+ /out:TibiaSnap.exe /win32icon:TibiaSnap.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll *.cs
 if errorlevel 1 (
     echo.
     echo Build failed - send the error above to Claude.
