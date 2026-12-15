@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.9.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.10.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,9 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.10",
+                "Bug fixes.",
+                "TibiaSnap notes how long each step of a screenshot takes in snap.log (settings folder), so slow moments can be traced." },
             new string[] { "1.5.9",
                 "TibiaSnap gives Tibia priority for the CPU, so it can never slow the game down." },
             new string[] { "1.5.8",
@@ -871,6 +874,7 @@ namespace TibiaSnap
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            lock (obsLock) obsSnap = new ObsSnap();   // closed: OBS stops showing it right away
             if (selWin != null && !selWin.IsDisposed) selWin.Close();
             img.Dispose();
             base.OnFormClosed(e);
@@ -1757,6 +1761,7 @@ namespace TibiaSnap
                 }
 
                 if (found == null) return; // nothing new (e.g. Tibia ignored the key) - stay quiet
+                SnapLog.Write("screenshot found " + (int)(DateTime.UtcNow - pressedUtc).TotalMilliseconds + " ms after the key: " + Path.GetFileName(found));
 
                 lastOpened = found;
                 OpenImage(found, screen, target, settings.OnPress);
@@ -1809,18 +1814,23 @@ namespace TibiaSnap
 
             PreparedImage p = null;
             Exception last = null;
+            Stopwatch lw = Stopwatch.StartNew();
+            int tries = 0;
             for (int i = 0; i < 120 && p == null; i++) // Tibia may still be writing it
             {
+                tries++;
                 try { p = PreparedImage.Load(path, screen, target, SeeThroughActive); }
                 catch (Exception ex) { last = ex; Thread.Sleep(25); }
             }
             if (p == null) throw new Exception("couldn't read the screenshot (" + (last != null ? last.Message : "?") + ")");
+            SnapLog.Write("loaded in " + lw.ElapsedMilliseconds + " ms (" + tries + " tries - Tibia was still writing it)".Replace("(1 tries - Tibia was still writing it)", "(first try)"));
 
             invoker.BeginInvoke((Action)(() => ShowViewer(p)));
         }
 
         void ShowViewer(PreparedImage p)
         {
+            Stopwatch sw = Stopwatch.StartNew();
             try
             {
                 if (currentViewer != null && !currentViewer.IsDisposed) currentViewer.Close();
@@ -1840,8 +1850,11 @@ namespace TibiaSnap
                         t.Tick += (s2, e2) => { t.Stop(); t.Dispose(); StartSnip(); };
                         t.Start();
                     };
+                ViewerForm made = currentViewer;
+                made.FormClosed += (s, e) => { if (currentViewer == made) currentViewer = null; };
                 currentViewer.Show();
                 if (!keep) currentViewer.Activate();
+                SnapLog.Write("viewer open in " + sw.ElapsedMilliseconds + " ms");
             }
             catch (Exception ex)
             {
@@ -2123,7 +2136,7 @@ namespace TibiaSnap
         {
             ViewerForm v = currentViewer;
             ViewerForm.ObsSnap sn = v != null ? v.GetSnap() : null;
-            if (v == null || sn == null || !sn.Open || sn.W < 10 || sn.H < 10)
+            if (v == null || v.IsDisposed || sn == null || !sn.Open || sn.W < 10 || sn.H < 10)
             {
                 lock (obsPng) { obsPng.Clear(); obsVer.Clear(); }
                 return "{\"w\":0,\"h\":0,\"boxes\":[]}";
@@ -2170,7 +2183,9 @@ namespace TibiaSnap
                 }
                 catch { }
                 freshOpacity = sn.Opacity;
+                Stopwatch ew = Stopwatch.StartNew();
                 EncodeFresh(fresh);
+                SnapLog.Write("OBS picture made in " + ew.ElapsedMilliseconds + " ms (" + (needView ? "view " : "") + (needPlain ? "plain" : "") + ")");
                 lock (obsPng)
                 {
                     if (needView) obsVer[vk] = want;
@@ -2343,5 +2358,23 @@ namespace TibiaSnap
                 return result;
             }
         }
+    }
+}
+
+// how long each step of a screenshot takes (%APPDATA%\TibiaSnap\snap.log) - to find where lag comes from
+static class SnapLog
+{
+    public static void Write(string line)
+    {
+        try
+        {
+            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TibiaSnap");
+            System.IO.Directory.CreateDirectory(dir);
+            string f = System.IO.Path.Combine(dir, "snap.log");
+            System.IO.FileInfo fi = new System.IO.FileInfo(f);
+            if (fi.Exists && fi.Length > 200000) System.IO.File.Delete(f);
+            System.IO.File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + line + Environment.NewLine);
+        }
+        catch { }
     }
 }
