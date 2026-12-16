@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.6.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.4.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.6.4",
+                "snap.log notes how smooth dragging was (to find any lag that's left)." },
             new string[] { "1.6.3",
                 "Dragging a selection is smoother: in the see-through viewer only the little size label is redrawn while you drag, not the whole marked area." },
             new string[] { "1.6.2",
@@ -741,7 +743,17 @@ namespace TibiaSnap
             finally { rendering = false; }
         }
 
+        // while dragging: how long drawing takes (written to snap.log when you let go)
+        long dragPaintTicks; int dragPaints, dragMoves;
+
         protected override void OnPaint(PaintEventArgs e)
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            try { PaintInner(e); }
+            finally { if (dragging) { dragPaintTicks += Stopwatch.GetTimestamp() - t0; dragPaints++; } }
+        }
+
+        void PaintInner(PaintEventArgs e)
         {
             if (!rendering) PaintCount++;
             Graphics g = e.Graphics;
@@ -959,6 +971,7 @@ namespace TibiaSnap
         {
             base.OnMouseMove(e);
             if (!dragging) return;
+            dragMoves++;
             Rectangle old = sel;
             sel = MakeSel(dragStart, e.Location);
             if (selWin != null)
@@ -984,6 +997,10 @@ namespace TibiaSnap
             base.OnMouseUp(e);
             if (e.Button != MouseButtons.Left || !dragging) return;
             dragging = false;
+            if (dragMoves > 0)
+                SnapLog.Write("drag: " + dragMoves + " mouse moves, " + dragPaints + " redraws, " +
+                              (dragPaints > 0 ? (dragPaintTicks * 1000.0 / Stopwatch.Frequency / dragPaints).ToString("0.0") : "0") + " ms each");
+            dragMoves = 0; dragPaints = 0; dragPaintTicks = 0;
             if (selWin != null) selWin.Hide();
             Snap();
             if (sel.Width >= 4 && sel.Height >= 4)
