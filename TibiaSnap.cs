@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.6.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.3.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.6.3",
+                "Dragging a selection is smoother: in the see-through viewer only the little size label is redrawn while you drag, not the whole marked area." },
             new string[] { "1.6.2",
                 "Automatic updates wait until Tibia isn't the active window - nothing pops up while you play (\"Check for updates\" still works right away)." },
             new string[] { "1.6.1",
@@ -961,9 +963,19 @@ namespace TibiaSnap
             sel = MakeSel(dragStart, e.Location);
             if (selWin != null)
                 selWin.Place(sel, new Rectangle(Left + sel.X, Top + sel.Y, sel.Width, sel.Height));
-            // only repaint the area that changed (+ room for the size label)
-            Rectangle u = old.IsEmpty ? sel : sel.IsEmpty ? old : Rectangle.Union(old, sel);
-            Invalidate(new Rectangle(u.X - 4, u.Y - 4, u.Width + 160, u.Height + 50));
+            if (seeThrough)
+            {
+                // see-through: the box itself is the small window on top - here only the size label moves,
+                // so only its old and new spot are redrawn (not the whole selected area of a 4K screen)
+                Invalidate(new Rectangle(old.Left - 4, old.Bottom, 200, 50));
+                Invalidate(new Rectangle(sel.Left - 4, sel.Bottom, 200, 50));
+            }
+            else
+            {
+                // only repaint the area that changed (+ room for the size label)
+                Rectangle u = old.IsEmpty ? sel : sel.IsEmpty ? old : Rectangle.Union(old, sel);
+                Invalidate(new Rectangle(u.X - 4, u.Y - 4, u.Width + 160, u.Height + 50));
+            }
             Snap();
         }
 
