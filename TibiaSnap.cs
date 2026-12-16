@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.10.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.11.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.11",
+                "The screenshot window opens faster on big screens." },
             new string[] { "1.5.10",
                 "Bug fixes.",
                 "TibiaSnap notes how long each step of a screenshot takes in snap.log (settings folder), so slow moments can be traced." },
@@ -403,9 +405,11 @@ namespace TibiaSnap
         public static PreparedImage Load(string path, Rectangle screen, Rectangle target, bool makeDim)
         {
             Bitmap orig = null;
+            Stopwatch sw = Stopwatch.StartNew();
             try
             {
                 orig = LoadOriginal(path);
+                long tRead = sw.ElapsedMilliseconds;
 
                 int w, h;
                 Rectangle imageRect;
@@ -435,10 +439,13 @@ namespace TibiaSnap
                     g.DrawImage(orig, new Rectangle(0, 0, w, h), 0, 0, orig.Width, orig.Height, GraphicsUnit.Pixel, ia);
                 }
 
+                long tScale = sw.ElapsedMilliseconds;
                 PreparedImage p = new PreparedImage();
                 p.Original = orig;
                 p.Scaled = scaled;
                 if (makeDim) p.Dim = MakeDim(scaled);
+                p.Timing = "read " + tRead + " ms, " + orig.Width + "x" + orig.Height + " -> " + w + "x" + h + " in " + (tScale - tRead) + " ms" +
+                           (makeDim ? ", dimmed copy " + (sw.ElapsedMilliseconds - tScale) + " ms" : "");
                 p.ScaleX = (float)w / orig.Width;
                 p.ScaleY = (float)h / orig.Height;
                 p.Path = path;
@@ -453,8 +460,44 @@ namespace TibiaSnap
             }
         }
 
-        // 35% colour, 80% brightness
+        public string Timing = "";
+
+        // 35% colour, 80% brightness - straight on the pixels, on all cores (GDI+'s colour matrix took long on big screens)
         static Bitmap MakeDim(Bitmap src)
+        {
+            try { return MakeDimFast(src); } catch { }
+            return MakeDimSlow(src);
+        }
+
+        static Bitmap MakeDimFast(Bitmap src)
+        {
+            const float sat = 0.35f, bright = 0.80f;
+            int w = src.Width, h = src.Height;
+            Rectangle r = new Rectangle(0, 0, w, h);
+            BitmapData d = src.LockBits(r, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+            int stride = d.Stride;
+            byte[] px = new byte[stride * h];
+            try { Marshal.Copy(d.Scan0, px, 0, px.Length); }
+            finally { src.UnlockBits(d); }
+            System.Threading.Tasks.Parallel.For(0, h, y =>
+            {
+                int i = y * stride;
+                for (int x = 0; x < w; x++, i += 4)
+                {
+                    float b = px[i], g = px[i + 1], rr = px[i + 2];
+                    float l = 0.299f * rr + 0.587f * g + 0.114f * b;
+                    float nr = (l + (rr - l) * sat) * bright, ng = (l + (g - l) * sat) * bright, nb = (l + (b - l) * sat) * bright;
+                    px[i] = (byte)(nb > 255 ? 255 : nb); px[i + 1] = (byte)(ng > 255 ? 255 : ng); px[i + 2] = (byte)(nr > 255 ? 255 : nr);
+                }
+            });
+            Bitmap dim = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            BitmapData o = dim.LockBits(r, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            try { Marshal.Copy(px, 0, o.Scan0, Math.Min(px.Length, o.Stride * h)); }
+            finally { dim.UnlockBits(o); }
+            return dim;
+        }
+
+        static Bitmap MakeDimSlow(Bitmap src)
         {
             const float sat = 0.35f, bright = 0.80f;
             const float lr = 0.299f, lg = 0.587f, lb = 0.114f;
@@ -482,7 +525,7 @@ namespace TibiaSnap
         public static Bitmap LoadOriginal(string path)
         {
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (Image tmp = Image.FromStream(fs, false, true))
+            using (Image tmp = Image.FromStream(fs, false, false))   // no extra check pass: new Bitmap() reads it all anyway
                 return new Bitmap(tmp);
         }
 
@@ -1823,7 +1866,7 @@ namespace TibiaSnap
                 catch (Exception ex) { last = ex; Thread.Sleep(25); }
             }
             if (p == null) throw new Exception("couldn't read the screenshot (" + (last != null ? last.Message : "?") + ")");
-            SnapLog.Write("loaded in " + lw.ElapsedMilliseconds + " ms (" + tries + " tries - Tibia was still writing it)".Replace("(1 tries - Tibia was still writing it)", "(first try)"));
+            SnapLog.Write("loaded in " + lw.ElapsedMilliseconds + " ms (" + (tries == 1 ? "first try" : tries + " tries - Tibia was still writing it") + "): " + p.Timing);
 
             invoker.BeginInvoke((Action)(() => ShowViewer(p)));
         }
