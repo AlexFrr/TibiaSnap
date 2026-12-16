@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.2.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.6.2",
+                "Automatic updates wait until Tibia isn't the active window - nothing pops up while you play (\"Check for updates\" still works right away)." },
             new string[] { "1.6.1",
                 "Small improvements." },
             new string[] { "1.6.0",
@@ -1500,10 +1502,17 @@ namespace TibiaSnap
             if (afterUpdate)
             {
                 string notes = ChangeLog.TextSince(updatedFrom);
-                if (notes.Length > 0)
-                    new WhatsNewForm("TibiaSnap updated to v" + Updater.CurrentText + "!", notes).Show();
-                else
-                    ShowTip("Updated to v" + Updater.CurrentText + "!", ToolTipIcon.Info);
+                // shown once Tibia isn't the active window (never pops up while you play)
+                System.Windows.Forms.Timer wn = new System.Windows.Forms.Timer();
+                wn.Interval = 3000;
+                wn.Tick += (s2, e2) =>
+                {
+                    if (TibiaIsActive()) return;
+                    wn.Stop(); wn.Dispose();
+                    if (notes.Length > 0) new WhatsNewForm("TibiaSnap updated to v" + Updater.CurrentText + "!", notes).Show();
+                    else ShowTip("Updated to v" + Updater.CurrentText + "!", ToolTipIcon.Info);
+                };
+                wn.Start();
             }
             else
                 ShowTip("Running in your tray. Press " + settings.HotkeyName + " in Tibia to open the screenshot.", ToolTipIcon.Info);
@@ -2152,6 +2161,8 @@ namespace TibiaSnap
                         if (manual) ShowBox("You're on the newest version (v" + Updater.CurrentText + ").", MessageBoxIcon.Information);
                         return;
                     }
+                    // automatic updates never happen while you're playing: wait until Tibia isn't the active window
+                    if (!manual) while (TibiaIsActive()) Thread.Sleep(20000);
                     ShowTip("Updating to v" + v.Major + "." + v.Minor + "." + v.Build + "...", ToolTipIcon.Info);
                     Updater.DownloadAndSwap(url);
                     invoker.BeginInvoke((Action)ExitApp); // the new version is starting
