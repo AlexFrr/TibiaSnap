@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
 
 namespace TibiaSnap
 {
@@ -33,9 +33,11 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.6.1",
+                "Small improvements." },
             new string[] { "1.6.0",
                 "New (off by default, tray menu): \"Show TibiaTimers in screenshots\" - your timers, cards and pictures from TibiaTimers appear in the screenshot too (only while TibiaTimers is running).",
-                "Selecting an area feels smooth again on big screens." },
+                "Selecting an area feels smooth again on big screens (no stutter when you start or stop dragging)." },
             new string[] { "1.5.12",
                 "The screenshot window opens faster again on big screens (the picture is enlarged on all processor cores)." },
             new string[] { "1.5.11",
@@ -830,7 +832,9 @@ namespace TibiaSnap
         public bool HintShown { get { return !Marking && showHint && hintVisible; } }
 
         // bars + screenshot + frame (+ the hint), without anything of the marking
-        public void RenderBase(Graphics g)
+        public void RenderBase(Graphics g) { RenderBase(g, HintShown); }
+
+        public void RenderBase(Graphics g, bool withHint)
         {
             Rectangle ir = img.ImageRect;
             g.CompositingMode = CompositingMode.SourceCopy;
@@ -845,7 +849,7 @@ namespace TibiaSnap
             g.CompositingMode = CompositingMode.SourceOver;
             g.PixelOffsetMode = PixelOffsetMode.Default;
             if (seeThrough) g.DrawRectangle(FramePen, ir.X + 1, ir.Y + 1, ir.Width - 3, ir.Height - 3);
-            if (HintShown)
+            if (withHint)
             {
                 string close = keepFocus ? "Right-click = close" : "Esc / right-click = close";
                 string whole = keepFocus ? "Double-click = whole screenshot" : "Enter = whole screenshot";
@@ -2319,13 +2323,15 @@ namespace TibiaSnap
                 return "{\"w\":0,\"h\":0,\"boxes\":[]}";
             }
             string id = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v).ToString();
-            string vk = "view" + id, pk = "plain" + id;
             string want = sn.Hint ? "h" : "n", have;
+            string vk = "view" + id + want, pk = "plain" + id;
             bool needView, needPlain;
             lock (obsPng)
             {
                 foreach (string k in new System.Collections.Generic.List<string>(obsPng.Keys))
-                    if ((k.StartsWith("view") || k.StartsWith("plain")) && !k.EndsWith(id)) { obsPng.Remove(k); obsVer.Remove(k); }
+                    if ((k.StartsWith("view") || k.StartsWith("plain")) && !k.StartsWith("view" + id) && !k.StartsWith("plain" + id)) { obsPng.Remove(k); obsVer.Remove(k); }
+                // both versions (with / without the hint) are made once when the viewer opens - not again when
+                // you start / stop dragging (that made the viewer stutter right as you began to select)
                 needView = !obsVer.TryGetValue(vk, out have) || have != want;
                 needPlain = sn.SeeThrough && !obsVer.ContainsKey(pk);
                 for (int i = 1; i <= 4; i++)
@@ -2345,11 +2351,12 @@ namespace TibiaSnap
                     {
                         if (v.IsDisposed) return;
                         if (needView)
-                        {
-                            Bitmap vb = new Bitmap(bw, bh, PixelFormat.Format24bppRgb);
-                            using (Graphics vg = Graphics.FromImage(vb)) { vg.ScaleTransform(scale, scale); v.RenderBase(vg); }
-                            fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>(vk, vb));
-                        }
+                            foreach (bool hint in new bool[] { true, false })
+                            {
+                                Bitmap vb = new Bitmap(bw, bh, PixelFormat.Format24bppRgb);
+                                using (Graphics vg = Graphics.FromImage(vb)) { vg.ScaleTransform(scale, scale); v.RenderBase(vg, hint); }
+                                fresh.Add(new System.Collections.Generic.KeyValuePair<string, Bitmap>("view" + id + (hint ? "h" : "n"), vb));
+                            }
                         if (needPlain)
                         {
                             Bitmap pb = new Bitmap(bw, bh, PixelFormat.Format24bppRgb);
@@ -2365,7 +2372,7 @@ namespace TibiaSnap
                 SnapLog.Write("OBS picture made in " + ew.ElapsedMilliseconds + " ms (" + (needView ? "view " : "") + (needPlain ? "plain" : "") + ")");
                 lock (obsPng)
                 {
-                    if (needView) obsVer[vk] = want;
+                    if (needView) { obsVer["view" + id + "h"] = "h"; obsVer["view" + id + "n"] = "n"; }
                     if (needPlain) obsVer[pk] = "1";
                 }
             }
