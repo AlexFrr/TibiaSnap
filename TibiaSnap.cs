@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.11.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.12.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.5.12",
+                "The screenshot window opens faster again on big screens (the picture is enlarged on all processor cores)." },
             new string[] { "1.5.11",
                 "The screenshot window opens faster on big screens." },
             new string[] { "1.5.10",
@@ -427,7 +429,14 @@ namespace TibiaSnap
                     imageRect = new Rectangle((screen.Width - w) / 2, (screen.Height - h) / 2, w, h);
                 }
 
-                Bitmap scaled = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+                Bitmap scaled = null;
+                if (w != orig.Width || h != orig.Height)
+                {
+                    try { scaled = ScaleFast(orig, w, h); } catch { scaled = null; }
+                }
+                if (scaled == null)
+                {
+                scaled = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
                 using (Graphics g = Graphics.FromImage(scaled))
                 using (ImageAttributes ia = new ImageAttributes())
                 {
@@ -437,6 +446,7 @@ namespace TibiaSnap
                     g.CompositingMode = CompositingMode.SourceCopy;
                     ia.SetWrapMode(WrapMode.TileFlipXY); // no dark edges
                     g.DrawImage(orig, new Rectangle(0, 0, w, h), 0, 0, orig.Width, orig.Height, GraphicsUnit.Pixel, ia);
+                }
                 }
 
                 long tScale = sw.ElapsedMilliseconds;
@@ -461,6 +471,52 @@ namespace TibiaSnap
         }
 
         public string Timing = "";
+
+        // bilinear resize straight on the pixels, on all cores (GDI+ took ~0.6 s for 2560x1369 -> 3840x2053)
+        static Bitmap ScaleFast(Bitmap src, int w, int h)
+        {
+            int sw = src.Width, sh = src.Height;
+            BitmapData sd = src.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            int[] sp = new int[sw * sh];
+            try { for (int y = 0; y < sh; y++) Marshal.Copy(new IntPtr(sd.Scan0.ToInt64() + (long)y * sd.Stride), sp, y * sw, sw); }
+            finally { src.UnlockBits(sd); }
+            int[] dp = new int[w * h];
+            // source position of each column (16.16 fixed point, pixel centres lined up)
+            int[] x0 = new int[w], fx = new int[w];
+            for (int x = 0; x < w; x++)
+            {
+                double sx = (x + 0.5) * sw / w - 0.5;
+                if (sx < 0) sx = 0;
+                int ix = (int)sx; if (ix >= sw - 1) { ix = sw - 2; sx = sw - 1; }
+                x0[x] = ix; fx[x] = (int)((sx - ix) * 256);
+            }
+            System.Threading.Tasks.Parallel.For(0, h, y =>
+            {
+                double sy = (y + 0.5) * sh / h - 0.5;
+                if (sy < 0) sy = 0;
+                int iy = (int)sy; if (iy >= sh - 1) { iy = sh - 2; sy = sh - 1; }
+                int fy = (int)((sy - iy) * 256), gy = 256 - fy;
+                int r0 = iy * sw, r1 = r0 + sw, o = y * w;
+                for (int x = 0; x < w; x++)
+                {
+                    int a = sp[r0 + x0[x]], b = sp[r0 + x0[x] + 1], c = sp[r1 + x0[x]], d = sp[r1 + x0[x] + 1];
+                    int f = fx[x], gx = 256 - f;
+                    int px = 0;
+                    for (int sh8 = 0; sh8 < 32; sh8 += 8)
+                    {
+                        int top = ((a >> sh8) & 255) * gx + ((b >> sh8) & 255) * f;
+                        int bot = ((c >> sh8) & 255) * gx + ((d >> sh8) & 255) * f;
+                        px |= (((top * gy + bot * fy) >> 16) & 255) << sh8;
+                    }
+                    dp[o + x] = px;
+                }
+            });
+            Bitmap dst = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            BitmapData dd = dst.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try { for (int y = 0; y < h; y++) Marshal.Copy(dp, y * w, new IntPtr(dd.Scan0.ToInt64() + (long)y * dd.Stride), w); }
+            finally { dst.UnlockBits(dd); }
+            return dst;
+        }
 
         // 35% colour, 80% brightness - straight on the pixels, on all cores (GDI+'s colour matrix took long on big screens)
         static Bitmap MakeDim(Bitmap src)
