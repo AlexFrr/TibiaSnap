@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.5.12.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,9 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.6.0",
+                "New (off by default, tray menu): \"Show TibiaTimers in screenshots\" - your timers, cards and pictures from TibiaTimers appear in the screenshot too (only while TibiaTimers is running).",
+                "Selecting an area feels smooth again on big screens." },
             new string[] { "1.5.12",
                 "The screenshot window opens faster again on big screens (the picture is enlarged on all processor cores)." },
             new string[] { "1.5.11",
@@ -264,6 +267,37 @@ namespace TibiaSnap
     // ======================================================================
     // Settings (%APPDATA%\TibiaSnap\settings.ini)
     // ======================================================================
+    // asks TibiaTimers (if it's running) for a picture of what it shows over Tibia - nothing happens without it
+    static class TimersLink
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+
+        public static IntPtr Find() { try { return FindWindow(null, "TibiaTimers snap link"); } catch { return IntPtr.Zero; } }
+
+        public static Bitmap Grab()
+        {
+            try
+            {
+                IntPtr h = Find();
+                if (h == IntPtr.Zero) return null;
+                Stopwatch sw = Stopwatch.StartNew();
+                IntPtr r;
+                SendMessageTimeout(h, 0x8000 + 77, IntPtr.Zero, IntPtr.Zero, 0x2 /* abort if hung */, 1500, out r);
+                if (r != new IntPtr(1)) { SnapLog.Write("TibiaTimers didn't send its picture"); return null; }
+                string f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TibiaTimers", "snap_overlay.png");
+                using (FileStream fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (Image im = Image.FromStream(fs))
+                {
+                    Bitmap b = new Bitmap(im);
+                    SnapLog.Write("TibiaTimers picture in " + sw.ElapsedMilliseconds + " ms");
+                    return b;
+                }
+            }
+            catch (Exception ex) { SnapLog.Write("TibiaTimers picture failed: " + ex.Message); return null; }
+        }
+    }
+
     class Settings
     {
         public string Folder;
@@ -272,6 +306,7 @@ namespace TibiaSnap
         public string CropMode = "builtin";   // builtin | snip | none
         public bool SaveCrops = true;
         public bool ObsOverlay = false;       // OBS Browser Source link
+        public bool WithTimers = false;       // put what TibiaTimers shows (if it's running) into the screenshot
         public int ObsPort = 47812;
         public string OnPress = "viewer";     // viewer | copy | later
         public int ViewOpacity = 40;          // see-through viewer: whole screenshot %  (default = play mode)
@@ -334,6 +369,7 @@ namespace TibiaSnap
                         else if (key == "ObsOverlay") s.ObsOverlay = val == "1";
                         else if (key == "ObsPort") { if (int.TryParse(val, out n) && n > 1024 && n < 65536) s.ObsPort = n; }
                         else if (key == "OnPress" && (val == "viewer" || val == "copy" || val == "later")) s.OnPress = val;
+                        else if (key == "WithTimers") s.WithTimers = val.Trim() == "1";
                         else if (key == "ViewOpacity") { if (int.TryParse(val, out n)) s.ViewOpacity = Math.Max(10, Math.Min(100, n)); }
                         else if (key == "SelOpacity") { } // marked area is always 100% now
                         else if (key == "KeepFocus") s.KeepFocus = val == "1";
@@ -376,6 +412,7 @@ namespace TibiaSnap
                     "ObsOverlay=" + (ObsOverlay ? "1" : "0"),
                     "ObsPort=" + ObsPort,
                     "OnPress=" + OnPress,
+                    "WithTimers=" + (WithTimers ? "1" : "0"),
                     "ViewOpacity=" + ViewOpacity,
                     "SelOpacity=" + SelOpacity,
                     "KeepFocus=" + (KeepFocus ? "1" : "0"),
@@ -404,6 +441,27 @@ namespace TibiaSnap
 
         // target = where to put the image inside 'screen' (e.g. exactly over Tibia's game area);
         // Rectangle.Empty = fit to the whole screen
+        [ThreadStatic] public static Bitmap Overlay;   // TibiaTimers' picture to put on top (or null)
+
+        public static void AddOverlayPublic(Bitmap b) { AddOverlay(b); }
+
+        static void AddOverlay(Bitmap orig)
+        {
+            Bitmap o = Overlay;
+            if (o == null || orig == null) return;
+            try
+            {
+                using (Graphics g = Graphics.FromImage(orig))
+                {
+                    // Tibia saves its screenshot at the game's size; TibiaTimers drew at the window's size: stretch to fit
+                    g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.DrawImage(o, new Rectangle(0, 0, orig.Width, orig.Height));
+                }
+            }
+            catch { }
+        }
+
         public static PreparedImage Load(string path, Rectangle screen, Rectangle target, bool makeDim)
         {
             Bitmap orig = null;
@@ -411,6 +469,7 @@ namespace TibiaSnap
             try
             {
                 orig = LoadOriginal(path);
+                AddOverlay(orig);
                 long tRead = sw.ElapsedMilliseconds;
 
                 int w, h;
@@ -511,8 +570,10 @@ namespace TibiaSnap
                     dp[o + x] = px;
                 }
             });
-            Bitmap dst = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-            BitmapData dd = dst.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            // premultiplied: GDI+ draws this kind several times faster (the viewer redraws while you drag a selection);
+            // a screenshot is fully opaque, so the pixel values are the same
+            Bitmap dst = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            BitmapData dd = dst.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
             try { for (int y = 0; y < h; y++) Marshal.Copy(dp, y * w, new IntPtr(dd.Scan0.ToInt64() + (long)y * dd.Stride), w); }
             finally { dst.UnlockBits(dd); }
             return dst;
@@ -1514,6 +1575,17 @@ namespace TibiaSnap
             saveCropsItem.CheckedChanged += (s, e) => { settings.SaveCrops = saveCropsItem.Checked; settings.Save(); };
             menu.Items.Add(saveCropsItem);
 
+            ToolStripMenuItem timersItem = new ToolStripMenuItem("Show TibiaTimers in screenshots");
+            timersItem.CheckOnClick = true;
+            timersItem.Checked = settings.WithTimers;
+            timersItem.CheckedChanged += (s, e) =>
+            {
+                settings.WithTimers = timersItem.Checked; settings.Save();
+                if (timersItem.Checked && TimersLink.Find() == IntPtr.Zero)
+                    ShowTip("Switched on - it works while TibiaTimers is running (it isn't right now).", ToolTipIcon.Info);
+            };
+            menu.Items.Add(timersItem);
+
             viewerItem = new ToolStripMenuItem("Use TibiaSnap's fullscreen viewer");
             viewerItem.CheckOnClick = true;
             viewerItem.Checked = settings.OwnViewer;
@@ -1670,7 +1742,13 @@ namespace TibiaSnap
                 RememberTibiaArea();
                 Rectangle screen, target;
                 GetPlacement(out screen, out target);
-                ThreadPool.QueueUserWorkItem(_ => WaitAndOpen(folder, pressedUtc, screen, target));
+                bool withTimers = settings.WithTimers;
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    // TibiaTimers' timers / cards / pictures right now (nothing if it isn't running)
+                    PreparedImage.Overlay = withTimers ? TimersLink.Grab() : null;
+                    WaitAndOpen(folder, pressedUtc, screen, target);
+                });
             }
             keyWasDown = down;
         }
@@ -1890,7 +1968,7 @@ namespace TibiaSnap
                 Exception lastErr = null;
                 for (int i = 0; i < 120 && bmp == null; i++) // Tibia may still be writing it
                 {
-                    try { bmp = PreparedImage.LoadOriginal(path); }
+                    try { bmp = PreparedImage.LoadOriginal(path); PreparedImage.AddOverlayPublic(bmp); }
                     catch (Exception ex) { lastErr = ex; Thread.Sleep(25); }
                 }
                 if (bmp == null) throw new Exception("couldn't read the screenshot (" + (lastErr != null ? lastErr.Message : "?") + ")");
