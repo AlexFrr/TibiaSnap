@@ -22,7 +22,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("TibiaSnap")]
 [assembly: System.Reflection.AssemblyProduct("TibiaSnap")]
-[assembly: System.Reflection.AssemblyVersion("1.6.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.5.0")]
 
 namespace TibiaSnap
 {
@@ -33,6 +33,8 @@ namespace TibiaSnap
     {
         public static readonly string[][] Entries =
         {
+            new string[] { "1.6.5",
+                "Fix: after your key, only the screenshot of that key opens - not one of Tibia's automatic ones (level up, death, low health ...) that happens to come right then." },
             new string[] { "1.6.4",
                 "snap.log notes how smooth dragging was (to find any lag that's left)." },
             new string[] { "1.6.3",
@@ -1958,7 +1960,7 @@ namespace TibiaSnap
                 {
                     lock (evLock)
                     {
-                        if (lastEventPath != null && lastEventUtc >= threshold &&
+                        if (lastEventPath != null && lastEventUtc >= threshold && !AutoShot(lastEventPath) &&
                             !string.Equals(lastEventPath, lastOpened, StringComparison.OrdinalIgnoreCase) &&
                             File.Exists(lastEventPath))
                             found = lastEventPath;
@@ -1969,7 +1971,7 @@ namespace TibiaSnap
                     {
                         DateTime t;
                         string f = NewestImage(folder, out t);
-                        if (f != null && t >= threshold && !string.Equals(f, lastOpened, StringComparison.OrdinalIgnoreCase))
+                        if (f != null && t >= threshold && !AutoShot(f) && !string.Equals(f, lastOpened, StringComparison.OrdinalIgnoreCase))
                         {
                             found = f;
                             break;
@@ -2100,6 +2102,14 @@ namespace TibiaSnap
                 try { OpenImage(f, screen, target, "viewer"); }
                 catch (Exception ex) { ShowTip("Something went wrong: " + ex.Message, ToolTipIcon.Error); }
             });
+        }
+
+        // Tibia's own automatic screenshots ("..._LevelUp.png", "..._DeathPvP.png", "..._LowHealth.png" ...) -
+        // your key press only means the "..._Hotkey.png" one
+        static bool AutoShot(string path)
+        {
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(Path.GetFileNameWithoutExtension(path ?? ""), "^\\d{4}-\\d{2}-\\d{2}_\\d+_.+_([A-Za-z]+)$");
+            return m.Success && !string.Equals(m.Groups[1].Value, "Hotkey", StringComparison.OrdinalIgnoreCase);
         }
 
         static string NewestImage(string folder, out DateTime newestTime)
